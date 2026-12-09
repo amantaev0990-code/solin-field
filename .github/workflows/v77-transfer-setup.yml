@@ -12,6 +12,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: maintenance/v77-signing-20261209
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: release-key
+          sparse-checkout: signing
+          persist-credentials: false
       - name: Export original public signing certificate only
         env:
           SIGN_PASSWORD: ${{ secrets.SOLIN_V23_KEYSTORE_PASSWORD }}
@@ -19,7 +25,7 @@ jobs:
           set -euo pipefail
           test -n "$SIGN_PASSWORD"
           umask 077
-          base64 -d signing/solin-v23-encrypted.p12.b64 > "$RUNNER_TEMP/sign.p12"
+          base64 -d release-key/signing/solin-v23-encrypted.p12.b64 > "$RUNNER_TEMP/sign.p12"
           trap 'rm -f "$RUNNER_TEMP/sign.p12"' EXIT
           mkdir -p transfer-v77
           keytool -exportcert -rfc -keystore "$RUNNER_TEMP/sign.p12" -storetype PKCS12 -storepass:env SIGN_PASSWORD -alias solin-cloud-lab > transfer-v77/public.crt
