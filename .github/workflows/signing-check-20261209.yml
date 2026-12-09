@@ -1,0 +1,35 @@
+name: SOLI-N existing signing key diagnostic
+on:
+  push:
+    branches: [maintenance/signing-check-20261209]
+    paths: ['.github/workflows/signing-check-20261209.yml']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: signing
+          persist-credentials: false
+      - name: Verify existing key and sign a disposable file (no release)
+        env:
+          SOLIN_V23_KEYSTORE_PASSWORD: ${{ secrets.SOLIN_V23_KEYSTORE_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SOLIN_V23_KEYSTORE_PASSWORD" || { echo "SIGNING_SECRET_MISSING"; exit 1; }
+          key="$RUNNER_TEMP/solin-signing.p12"
+          trap 'rm -f "$key" "$RUNNER_TEMP/probe.jar" "$RUNNER_TEMP/probe.txt" "$RUNNER_TEMP/probe.cer"' EXIT
+          base64 --decode signing/solin-v23-encrypted.p12.b64 > "$key"
+          printf '%s  %s\n' "$(jq -r .keystoreSha256 signing/certificate.json)" "$key" | sha256sum -c -
+          keytool -exportcert -keystore "$key" -storetype PKCS12 -alias solin-cloud-lab -storepass:env SOLIN_V23_KEYSTORE_PASSWORD -file "$RUNNER_TEMP/probe.cer"
+          actual="$(sha256sum "$RUNNER_TEMP/probe.cer" | cut -d' ' -f1)"
+          test "$actual" = "5a1c2e2bf2efe5aa7382674b651533a11d2b93c802a1c09adc72656c5a29ed7e" || { echo "CERTIFICATE_MISMATCH"; exit 1; }
+          printf 'SOLI-N signing diagnostic\n' > "$RUNNER_TEMP/probe.txt"
+          jar cf "$RUNNER_TEMP/probe.jar" -C "$RUNNER_TEMP" probe.txt
+          jarsigner -keystore "$key" -storetype PKCS12 -storepass:env SOLIN_V23_KEYSTORE_PASSWORD -keypass:env SOLIN_V23_KEYSTORE_PASSWORD "$RUNNER_TEMP/probe.jar" solin-cloud-lab > /dev/null
+          jarsigner -verify "$RUNNER_TEMP/probe.jar"
+          echo "ORIGINAL_V69_KEY_VERIFIED"
