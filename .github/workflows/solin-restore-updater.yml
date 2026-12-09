@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: solin-automatic-release
-  cancel-in-progress: false
+  cancel-in-progress: true
 env:
   BASE_TAG: solin-field-v230049
   BASE_SHA: a4e7f429ef37ad2f0c6bf30d9bd5f6775171b918ee181212ab8599268791470a
@@ -107,6 +107,32 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Prepare emulator test script
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/verify-in-place.sh" <<'SOLIN_TEST'
+          set -euo pipefail
+          adb shell input keyevent 82
+          adb install "$RUNNER_TEMP/base.apk"
+          activity="$(adb shell cmd package resolve-activity --brief "$APP_ID" | tail -1 | tr -d '\r')"
+          adb shell am start -W -n "$activity"
+          adb shell dumpsys package "$APP_ID" > "$RUNNER_TEMP/before.txt"
+          grep -q 'versionCode=230049 ' "$RUNNER_TEMP/before.txt"
+          adb install -r release/SOLIN-Field-update.apk
+          adb shell dumpsys package "$APP_ID" > "$RUNNER_TEMP/after.txt"
+          grep -q "versionCode=$CODE " "$RUNNER_TEMP/after.txt"
+          diff <(grep -E '^[[:space:]]*(userId|appId|firstInstallTime)=' "$RUNNER_TEMP/before.txt") <(grep -E '^[[:space:]]*(userId|appId|firstInstallTime)=' "$RUNNER_TEMP/after.txt")
+          grep -q 'firstInstallTime=' "$RUNNER_TEMP/after.txt"
+          adb shell am start -W -n "$activity"
+          found=0
+          for i in $(seq 1 25); do
+            adb shell uiautomator dump /sdcard/solin-ui.xml >/dev/null 2>&1 || true
+            if adb shell cat /sdcard/solin-ui.xml | grep -q 'Карточки таксации'; then found=1; break; fi
+            sleep 2
+          done
+          test "$found" = 1
+          echo IN_PLACE_UPGRADE_V69_OK
+          SOLIN_TEST
       - name: Verify Android in-place upgrade and service menu
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -118,28 +144,7 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 600
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: |
-            set -euo pipefail
-            adb shell input keyevent 82
-            adb install "$RUNNER_TEMP/base.apk"
-            activity="$(adb shell cmd package resolve-activity --brief "$APP_ID" | tail -1 | tr -d '\r')"
-            adb shell am start -W -n "$activity"
-            adb shell dumpsys package "$APP_ID" > "$RUNNER_TEMP/before.txt"
-            grep -q 'versionCode=230049 ' "$RUNNER_TEMP/before.txt"
-            adb install -r release/SOLIN-Field-update.apk
-            adb shell dumpsys package "$APP_ID" > "$RUNNER_TEMP/after.txt"
-            grep -q "versionCode=$CODE " "$RUNNER_TEMP/after.txt"
-            diff <(grep -E '^[[:space:]]*(userId|appId|firstInstallTime)=' "$RUNNER_TEMP/before.txt") <(grep -E '^[[:space:]]*(userId|appId|firstInstallTime)=' "$RUNNER_TEMP/after.txt")
-            grep -q 'firstInstallTime=' "$RUNNER_TEMP/after.txt"
-            adb shell am start -W -n "$activity"
-            found=0
-            for i in $(seq 1 25); do
-              adb shell uiautomator dump /sdcard/solin-ui.xml >/dev/null 2>&1 || true
-              if adb shell cat /sdcard/solin-ui.xml | grep -q 'Карточки таксации'; then found=1; break; fi
-              sleep 2
-            done
-            test "$found" = 1
-            echo IN_PLACE_UPGRADE_V69_OK
+          script: bash "$RUNNER_TEMP/verify-in-place.sh"
       - uses: actions/upload-artifact@v4
         with:
           name: solin-updater-signed-verified
