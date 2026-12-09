@@ -1,0 +1,172 @@
+name: V77 - signed map-only update
+on:
+  push:
+    branches: [maintenance/v77-signing-20261209]
+    paths: ['transfer-v77/verified-patch.cms.b64']
+permissions:
+  contents: read
+concurrency:
+  group: solin-automatic-release
+  cancel-in-progress: true
+env:
+  BASE_TAG: solin-field-v230052
+  BASE_SHA: dd52ec68b54c822da46c9bb7f23393e171fd11423a8074374080948603c43892
+  CERT_SHA: 5a1c2e2bf2efe5aa7382674b651533a11d2b93c802a1c09adc72656c5a29ed7e
+  APP_ID: kz.solin.field.v23build
+  CODE: '230053'
+  TAG: solin-field-v230053
+jobs:
+  sign-and-verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: signing-material
+          sparse-checkout: signing
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '21'}
+      - uses: android-actions/setup-android@v3
+        with: {packages: 'platform-tools build-tools;36.0.0'}
+      - name: Decrypt verified map-only patch and preserve every non-map asset
+        env:
+          SIGN_PASSWORD: ${{ secrets.SOLIN_V23_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$SIGN_PASSWORD"
+          umask 077
+          KEY="$RUNNER_TEMP/sign.p12"
+          PRIVATE="$RUNNER_TEMP/transfer.pem"
+          PATCH="$RUNNER_TEMP/patch.py"
+          trap 'rm -f "$KEY" "$PRIVATE" "$PATCH" "$RUNNER_TEMP/patch.gz"' EXIT
+          base64 -d signing-material/signing/solin-v23-encrypted.p12.b64 > "$KEY"
+          printf '%s  %s\n' "$(jq -r .keystoreSha256 signing-material/signing/certificate.json)" "$KEY" | sha256sum -c -
+          openssl x509 -in transfer-v77/public.crt -outform DER | sha256sum | grep -i "^$CERT_SHA "
+          openssl pkcs12 -in "$KEY" -nocerts -nodes -passin env:SIGN_PASSWORD -out "$PRIVATE"
+          base64 -d transfer-v77/verified-patch.cms.b64 > "$RUNNER_TEMP/patch.cms"
+          openssl cms -decrypt -binary -inform DER -in "$RUNNER_TEMP/patch.cms" -recip transfer-v77/public.crt -inkey "$PRIVATE" -out "$RUNNER_TEMP/patch.gz"
+          gzip -dc "$RUNNER_TEMP/patch.gz" > "$PATCH"
+          rm -f "$PRIVATE"
+          curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/$BASE_TAG/SOLIN-Field-update.apk" -o "$RUNNER_TEMP/base.apk"
+          printf '%s  %s\n' "$BASE_SHA" "$RUNNER_TEMP/base.apk" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/base.apk" 'assets/public/*' -d "$RUNNER_TEMP/baseline"
+          cp -a "$RUNNER_TEMP/baseline/assets/public" "$RUNNER_TEMP/www"
+          python3 "$PATCH" "$RUNNER_TEMP/www"
+          for f in map-fullscreen.js map.js solin-esri-basemap.js; do node --check "$RUNNER_TEMP/www/$f"; done
+          python3 - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+          import os, struct, re
+          from zipfile import ZipFile
+          r=Path(os.environ['RUNNER_TEMP'])
+          base=r/'base.apk'
+          a,b=r/'baseline/assets/public',r/'www'
+          def hashes(root):
+              return {str(p.relative_to(root)):sha256(p.read_bytes()).digest() for p in root.rglob('*') if p.is_file()}
+          old,new=hashes(a),hashes(b)
+          assert old.keys()==new.keys()
+          changes={k for k in old if old[k]!=new[k]}
+          assert changes=={'map.js','map-fullscreen.js','map-fullscreen.css','solin-esri-basemap.js'},changes
+          sig=re.compile(r'META-INF/(?:MANIFEST\.MF|[^/]+\.(?:SF|RSA|DSA|EC))$',re.I)
+          with ZipFile(base) as src, ZipFile(r/'unsigned.apk','w') as dst:
+              for entry in src.infolist():
+                  name=entry.filename
+                  if sig.fullmatch(name): continue
+                  data=src.read(entry)
+                  if name=='AndroidManifest.xml':
+                      old_name='0.3.0-field-230052'.encode('utf-16le')
+                      new_name='0.3.0-field-230053'.encode('utf-16le')
+                      assert data.count(old_name)==1
+                      assert struct.unpack_from('<BI',data,4087)==(16,230052)
+                      data=bytearray(data.replace(old_name,new_name))
+                      struct.pack_into('<I',data,4088,230053)
+                      data=bytes(data)
+                  elif name.startswith('assets/public/') and not entry.is_dir():
+                      rel=name[len('assets/public/'):]
+                      if rel in changes:data=(b/rel).read_bytes()
+                  dst.writestr(entry,data)
+          with ZipFile(base) as src,ZipFile(r/'unsigned.apk') as dst:
+              for name in src.namelist():
+                  if name!='AndroidManifest.xml' and not sig.fullmatch(name) and name not in {'assets/public/'+k for k in changes}:
+                      assert src.read(name)==dst.read(name),name
+          print('V77_NATIVE_AND_NON_MAP_ASSETS_IDENTICAL')
+          PY
+          TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+          "$TOOLS/apksigner" verify --print-certs "$RUNNER_TEMP/base.apk" | grep -i "certificate SHA-256 digest: $CERT_SHA$"
+          "$TOOLS/zipalign" -P 16 -f 4 "$RUNNER_TEMP/unsigned.apk" "$RUNNER_TEMP/aligned.apk"
+          mkdir -p release
+          "$TOOLS/apksigner" sign --ks "$KEY" --ks-type PKCS12 --ks-key-alias solin-cloud-lab --ks-pass env:SIGN_PASSWORD --v4-signing-enabled false --out release/SOLIN-Field-update.apk "$RUNNER_TEMP/aligned.apk"
+          "$TOOLS/apksigner" verify --print-certs release/SOLIN-Field-update.apk | grep -i "certificate SHA-256 digest: $CERT_SHA$"
+          "$TOOLS/aapt" dump badging release/SOLIN-Field-update.apk | grep -F "package: name='$APP_ID' versionCode='$CODE'"
+          (cd release && sha256sum SOLIN-Field-update.apk > SHA256SUMS.txt)
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prepare install-over test
+        run: |
+          cat > "$RUNNER_TEMP/verify-in-place.sh" <<'SH'
+          set -euo pipefail
+          adb shell input keyevent 82
+          adb install "$RUNNER_TEMP/base.apk"
+          activity="$(adb shell cmd package resolve-activity --brief "$APP_ID" | tail -1 | tr -d '\r')"
+          adb shell am start -W -n "$activity"
+          adb shell dumpsys package "$APP_ID" > "$RUNNER_TEMP/before.txt"
+          grep -q 'versionCode=230052 ' "$RUNNER_TEMP/before.txt"
+          adb install -r release/SOLIN-Field-update.apk
+          adb shell dumpsys package "$APP_ID" > "$RUNNER_TEMP/after.txt"
+          grep -q "versionCode=$CODE " "$RUNNER_TEMP/after.txt"
+          diff <(grep -E '^[[:space:]]*(userId|appId|firstInstallTime)=' "$RUNNER_TEMP/before.txt") <(grep -E '^[[:space:]]*(userId|appId|firstInstallTime)=' "$RUNNER_TEMP/after.txt")
+          grep -q 'firstInstallTime=' "$RUNNER_TEMP/after.txt"
+          adb shell am start -W -n "$activity"
+          found=0
+          for i in $(seq 1 25); do
+            adb shell uiautomator dump /sdcard/solin-ui.xml >/dev/null 2>&1 || true
+            if adb shell cat /sdcard/solin-ui.xml | grep -q 'Карточки таксации'; then found=1; break; fi
+            sleep 2
+          done
+          test "$found" = 1
+          echo V77_IN_PLACE_UPGRADE_OK
+          SH
+      - name: Verify installation over V76.1 on Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_2
+          cores: 2
+          disable-animations: true
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: bash "$RUNNER_TEMP/verify-in-place.sh"
+      - uses: actions/upload-artifact@v4
+        with: {name: V77-signed-verified, path: release/, if-no-files-found: error, retention-days: 14}
+  publish:
+    needs: sign-and-verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {contents: write}
+    steps:
+      - uses: actions/download-artifact@v4
+        with: {name: V77-signed-verified, path: release}
+      - name: Publish through original updater only after verified installation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY" == amantaev0990-code/solin-field ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" == "$BASE_TAG" ]]
+          (cd release && sha256sum -c SHA256SUMS.txt)
+          gh release create "$TAG" release/SOLIN-Field-update.apk release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title 'SOLI-N Field V77 — полноэкранная карта' --notes 'Карта занимает весь экран, слои и существующие инструменты вынесены в отдельные выдвижные панели слева. Добавление файлов в общем разделе слоёв. Сохранённые снимки меньшей детализации используются при отсутствии нужного фрагмента. Действующий ключ Esri и пользовательские данные сохраняются. Обновление подписано исходным сертификатом.'
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" | jq '{tag_name,draft,prerelease,assets:[.assets[]|select(.name=="SOLIN-Field-update.apk")|{name,size,digest,browser_download_url}]}' > release/latest.json
+          [[ "$(jq -r '.assets[0].digest' release/latest.json)" == "sha256:$(cut -d' ' -f1 release/SHA256SUMS.txt)" ]]
+          sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/latest.json?ref=updater-channel" --jq .sha)"
+          gh api --method PUT "repos/$GITHUB_REPOSITORY/contents/latest.json" -f branch=updater-channel -f sha="$sha" -f message="Publish verified metadata for $TAG" -f content="$(base64 -w0 release/latest.json)" --silent
