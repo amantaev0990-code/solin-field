@@ -2,7 +2,7 @@ name: V93 MapInfo cartographic styles via existing updater
 on:
   push:
     branches: [maintenance/v93-mapinfo-symbols]
-    paths: ['transfer-v93/native-preview.cms.b64']
+    paths: ['transfer-v93/native-preview.cms.b64', '.github/workflows/v93-mapinfo-symbols.yml']
   workflow_dispatch:
 permissions: {contents: read}
 concurrency:
@@ -89,6 +89,19 @@ jobs:
           grep -Fq 'registerPlugin(SolinUpdatePlugin.class)' android/app/src/main/java/kz/solin/field/MainActivity.java
           grep -Fq 'registerPlugin(SolinNativeMapPilotPlugin.class)' android/app/src/main/java/kz/solin/field/MainActivity.java
           sed -i 's#networkTimeout=10000#networkTimeout=120000#' android/gradle/wrapper/gradle-wrapper.properties
+          python3 - <<'PY'
+          from pathlib import Path
+          files=list(Path("android").rglob("*.gradle"))
+          files.extend(Path("node_modules/@capacitor/android").rglob("*.gradle"))
+          count=0
+          for path in files:
+              text=path.read_text(encoding="utf-8")
+              if "mavenCentral()" not in text:
+                  continue
+              count+=text.count("mavenCentral()")
+              path.write_text(text.replace("mavenCentral()", 'maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }'),encoding="utf-8")
+          assert count, "No Maven Central repository to replace"
+          PY
           (cd android && ./gradlew --no-daemon assembleRelease)
           APK=android/app/build/outputs/apk/release/app-release-unsigned.apk
           unzip -q "$APK" 'assets/public/*' -d "$RUNNER_TEMP/finalassets"
