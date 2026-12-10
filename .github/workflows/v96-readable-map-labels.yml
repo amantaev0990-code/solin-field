@@ -2,7 +2,7 @@ name: V96 readable MapInfo labels at overview scales
 on:
   push:
     branches: [maintenance/v96-readable-map-labels]
-    paths: ['transfer-v96/native-preview.cms.b64']
+    paths: ['.github/workflows/v96-readable-map-labels.yml']
   workflow_dispatch:
 permissions: {contents: read}
 concurrency:
@@ -55,7 +55,7 @@ jobs:
           printf '%s  %s\n' "$(jq -r .keystoreSha256 signing-material/signing/certificate.json)" "$KEY" | sha256sum -c -
           openssl x509 -in transfer/transfer-v77/public.crt -outform DER | sha256sum | grep -i "^$CERT_SHA "
           openssl pkcs12 -in "$KEY" -nocerts -nodes -passin env:SIGN_PASSWORD -out "$PRIVATE"
-          base64 -d transfer/transfer-v96/native-preview.cms.b64 > "$RUNNER_TEMP/preview.cms"
+          base64 -d transfer/transfer-v95/native-preview.cms.b64 > "$RUNNER_TEMP/preview.cms"
           openssl cms -decrypt -binary -inform DER -in "$RUNNER_TEMP/preview.cms" -recip transfer/transfer-v77/public.crt -inkey "$PRIVATE" -out "$RUNNER_TEMP/preview.tar.gz"
           tar -xzf "$RUNNER_TEMP/preview.tar.gz" -C app
           curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/$BASE_TAG/SOLIN-Field-update.apk" -o "$RUNNER_TEMP/base.apk"
@@ -72,6 +72,39 @@ jobs:
           SOLIN_GITHUB_UPDATES=1 node scripts/install-android-mdb.mjs
           python3 -m pip install --quiet --break-system-packages Pillow
           python3 scripts/prepare-native-v89.py
+          # Reconstruct the label-only change from the exact signed V95 source.
+          python3 - <<'PY'
+          from pathlib import Path
+          root=Path('www')
+          p=root/'solin-native-style.js'; s=p.read_text()
+          def change(old,new,count=1):
+           global s
+           assert s.count(old)==count, (old,s.count(old))
+           s=s.replace(old,new)
+          change("const sizes={quarter:19,quarterArea:15,stand:15,standArea:13,orientation:17,other:13};", "const sizes={quarter:26,quarterArea:20,stand:20,standArea:17,orientation:22,other:18};\nconst labelZoom=['interpolate',['linear'],['zoom'],4,.76,9,.90,13,1.03,19,1.18];\nconst quarterZoom=['interpolate',['linear'],['zoom'],4,.86,9,.97,13,1.08,19,1.22];\nconst labelPriority={quarter:0,quarterArea:1,orientation:2,stand:3,standArea:4,other:5};\nconst labelScale=category=>category==='quarter'||category==='quarterArea'?quarterZoom:labelZoom;")
+          change("'icon-size':['interpolate',['linear'],['zoom'],4,.4,9,.66,13,1,19,1.15],\n    'icon-allow-overlap'", "'icon-size':quarterZoom,\n    'icon-allow-overlap'")
+          change("color:safeColor(label.c,palettes[category]),\n     size:Math.round(pixelSize(label.s,sizes[category],9,42)),", "color:palettes[category],\n     size:Math.round(pixelSize(label.s,sizes[category],sizes[category],42)),")
+          change("color:'#111d15',size:12", "color:'#ffffff',size:17")
+          change("spriteLayer(labels,'labels',{'icon-rotate':rotation,", "spriteLayer(labels,'labels',{'icon-size':labelScale(category),'icon-rotate':rotation,")
+          change("spriteLayer(pointLabels,'point-labels',{'icon-anchor':'left'", "spriteLayer(pointLabels,'point-labels',{'icon-size':labelZoom,'icon-anchor':'left'")
+          change("'icon-size':['interpolate',['linear'],['zoom'],4,.45,9,.65,13,1,19,1.15]", "'icon-size':labelScale(k)")
+          change("for(const group of infoGroups)layers.push(...group.annotations);", "for(const group of infoGroups)layers.push(...group.annotations.filter(layer=>!layer.id.endsWith('-labels-symbols')));\n for(const group of [...infoGroups].sort((a,b)=>labelPriority[b.category]-labelPriority[a.category]))layers.push(...group.annotations.filter(layer=>layer.id.endsWith('-labels-symbols')));")
+          p.write_text(s)
+          p=root/'solin-native-single.js'; s=p.read_text(); assert s.count("renderRevision='mapinfo-v95'")==1; p.write_text(s.replace("renderRevision='mapinfo-v95'","renderRevision='mapinfo-v96-readable'"))
+          PY
+          node - <<'JS'
+          require('./www/solin-native-style.js');
+          const assert=require('node:assert/strict');
+          const item=(name,text,x)=>({name,format:'mapinfo',geojson:{type:'FeatureCollection',features:[{type:'Feature',geometry:{type:'Point',coordinates:[x,48]},properties:{solin_mapinfo_style:'LABEL(t:"'+text+'",s:8pt,c:#000000)'}}]}});
+          const v=SolinNativeStyle.prepareVectors([item('213_2_номкв','12',70),item('213_2_площкв','85.3',70.00001),item('213_2_номвыд','4',70.001),item('213_2_смеж','Лес',70.01)]);
+          assert.equal(v.quarterLabels.length,1);
+          assert.equal(v.icons.find(s=>s.kind==='quarter-pair').size,26);
+          assert.equal(v.icons.find(s=>s.kind==='quarter-pair').areaSize,20);
+          assert.equal(v.icons.find(s=>s.text==='4').size,20);
+          assert.equal(v.icons.find(s=>s.text==='Лес').size,22);
+          assert(v.layers.filter(l=>l.type==='symbol').every(l=>l.layout['icon-size'][4]>=.76));
+          console.log('V96 readable map label regression passed');
+          JS
           # MapLibre's OkHttp is not exported on the Java compile classpath.
           if ! grep -Fq "com.squareup.okhttp3:okhttp:" android/app/build.gradle; then
             sed -i "/implementation 'org.maplibre.gl:android-sdk:11.13.5'/a\    implementation 'com.squareup.okhttp3:okhttp:4.12.0'" android/app/build.gradle
