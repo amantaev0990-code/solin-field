@@ -9,12 +9,12 @@ concurrency:
   group: solin-automatic-release
   cancel-in-progress: false
 env:
-  BASE_TAG: solin-field-v230085
+  BASE_TAG: solin-field-v230083
   BASE_SHA: 79d33d267e98b0fe5e9f9fa0c0bd10df2d17b24e4c6f31a1e342251a705e98da
   CERT_SHA: 5a1c2e2bf2efe5aa7382674b651533a11d2b93c802a1c09adc72656c5a29ed7e
   APP_ID: kz.solin.field.v23build
   CODE: '230085'
-  TAG: solin-field-v230083
+  TAG: solin-field-v230085
 jobs:
   build-sign:
     runs-on: ubuntu-24.04
