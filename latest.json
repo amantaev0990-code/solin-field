@@ -1,13 +1,13 @@
 {
-  "tag_name": "solin-field-v230071",
+  "tag_name": "solin-field-v230073",
   "draft": false,
   "prerelease": false,
   "assets": [
     {
       "name": "SOLIN-Field-update.apk",
-      "size": 88868548,
-      "digest": "sha256:a2056bef4b6dd372558973d67b5efe5c55ae633461f13d2cd26fd4e743ab65fc",
-      "browser_download_url": "https://github.com/amantaev0990-code/solin-field/releases/download/solin-field-v230071/SOLIN-Field-update.apk"
+      "size": 88884932,
+      "digest": "sha256:18715174fd3319c50d50ed2c20e3522103edb9f0e5e07ef48db2add36fa8049c",
+      "browser_download_url": "https://github.com/amantaev0990-code/solin-field/releases/download/solin-field-v230073/SOLIN-Field-update.apk"
     }
   ]
 }
