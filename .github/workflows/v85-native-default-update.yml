@@ -2,7 +2,7 @@ name: V85 experimental native map via existing updater
 on:
   push:
     branches: [maintenance/v77-signing-20261209]
-    paths: ['transfer-v85/native-preview.cms.b64']
+    paths: ['transfer-v85/native-preview.cms.b64','.github/workflows/v85-native-default-update.yml']
   workflow_dispatch:
 permissions: {contents: read}
 concurrency:
@@ -72,6 +72,11 @@ jobs:
           SOLIN_GITHUB_UPDATES=1 node scripts/install-android-mdb.mjs
           python3 -m pip install --quiet --break-system-packages Pillow
           python3 scripts/prepare-native-map-default.py
+          # MapLibre's OkHttp is not exported on the Java compile classpath.
+          if ! grep -Fq "com.squareup.okhttp3:okhttp:" android/app/build.gradle; then
+            sed -i "/implementation 'org.maplibre.gl:android-sdk:11.13.5'/a\    implementation 'com.squareup.okhttp3:okhttp:4.12.0'" android/app/build.gradle
+          fi
+          grep -Fq "com.squareup.okhttp3:okhttp:4.12.0" android/app/build.gradle
           node --check www/solin-native-map-pilot.js
           node --check www/map.js
           node scripts/test-native-default.cjs www/solin-native-map-pilot.js
