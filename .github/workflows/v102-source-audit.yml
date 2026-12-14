@@ -1,0 +1,72 @@
+name: V101 encrypted source audit
+on:
+  push:
+    branches: [maintenance/v102-source-audit]
+    paths: ['.github/workflows/v102-source-audit.yml']
+permissions: {contents: read}
+env:
+  CERT_SHA: 5a1c2e2bf2efe5aa7382674b651533a11d2b93c802a1c09adc72656c5a29ed7e
+jobs:
+  recover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: transfer, persist-credentials: false}
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          path: signing-material
+          sparse-checkout: signing
+          persist-credentials: false
+      - name: Restore and re-encrypt only V101 map source for private session
+        env:
+          SIGN_PASSWORD: ${{ secrets.SOLIN_V23_KEYSTORE_PASSWORD }}
+        run: |
+          mkdir -p app
+          set -euo pipefail
+          umask 077
+          test -n "$SIGN_PASSWORD"
+          KEY="$RUNNER_TEMP/sign.p12"
+          PRIVATE="$RUNNER_TEMP/transfer.pem"
+          trap 'rm -f "$KEY" "$PRIVATE" "$RUNNER_TEMP/preview.tar.gz" "$RUNNER_TEMP/feedback.tar.gz"' EXIT
+          base64 -d signing-material/signing/solin-v23-encrypted.p12.b64 > "$KEY"
+          printf '%s  %s\n' "$(jq -r .keystoreSha256 signing-material/signing/certificate.json)" "$KEY" | sha256sum -c -
+          openssl x509 -in transfer/transfer-v77/public.crt -outform DER | sha256sum | grep -i "^$CERT_SHA "
+          openssl pkcs12 -in "$KEY" -nocerts -nodes -passin env:SIGN_PASSWORD -out "$PRIVATE"
+          base64 -d transfer/transfer-v95/native-preview.cms.b64 > "$RUNNER_TEMP/preview.cms"
+          openssl cms -decrypt -binary -inform DER -in "$RUNNER_TEMP/preview.cms" -recip transfer/transfer-v77/public.crt -inkey "$PRIVATE" -out "$RUNNER_TEMP/preview.tar.gz"
+          tar -xzf "$RUNNER_TEMP/preview.tar.gz" -C app
+          base64 -d transfer/transfer-v101/map-feedback.cms.b64 > "$RUNNER_TEMP/feedback.cms"
+          openssl cms -decrypt -binary -inform DER -in "$RUNNER_TEMP/feedback.cms" -recip transfer/transfer-v77/public.crt -inkey "$PRIVATE" -out "$RUNNER_TEMP/feedback.tar.gz"
+          tar -xzf "$RUNNER_TEMP/feedback.tar.gz" -C app \
+            native/android/SolinNativeMapPilotActivity.java native/android/SolinDraftSegments.java native/android/SolinMapSearch.java \
+            scripts/native-map-style.js scripts/native-map-single.js scripts/native-map-import.js
+          cat > "$RUNNER_TEMP/session.crt" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIDLTCCAhWgAwIBAgIUOehxxe9dIKLAz+pnxK4rt8PfhGwwDQYJKoZIhvcNAQEL
+          BQAwJjEkMCIGA1UEAwwbU09MSU4tVjEwMS1zZXNzaW9uLXJlY292ZXJ5MB4XDTI2
+          MTIxNDEwMDU0M1oXDTI2MTIxNTEwMDU0M1owJjEkMCIGA1UEAwwbU09MSU4tVjEw
+          MS1zZXNzaW9uLXJlY292ZXJ5MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKC
+          AQEAvNBbqsyNJMEEhZh9bSpN5bXDsL+QAKTjkvPmSCER55FTMuwbO/hzXhud163/
+          qspYFjQWwcfcUpnqJD9i/GK18v6xmV/g3bW8A7IAEEJaBQfASriBcFhTRo3ipDTL
+          FMOeLWdY/BwPvI6Z4KpcUJ4Qmby9t6wH51nCs6eM2oWPmJ0kNFS/KKzY4QoH6TIR
+          82zdXmZZteYG/cuphsrcvbPJ+4mV1wn/3YJmncwn3Sh4nsnzdHRWVT7MjyeOgoFl
+          VAoxa0VmGv5GEmvPlvaicr/s2Yhy1LGJLs/fvO4523VFPaz3p9CbPjdRQ3iFVoaG
+          tDn0oxmdJEBB2Sg3PXM1+KzU2wIDAQABo1MwUTAdBgNVHQ4EFgQUa7NKuWy9n81d
+          0sCugpTmbBMz93UwHwYDVR0jBBgwFoAUa7NKuWy9n81d0sCugpTmbBMz93UwDwYD
+          VR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAQEAtFjCW3AQI93MJUIkOvQV
+          HCyOEIO7OzHjRr07zkmTmJ39jlx1trGbeJyDzAdl0vxhiEFF4Jjadx+NY3Di8Hta
+          Vi4AdKUd25OLl084cWT7NEocbizw7BO41scu4nuZWZuoQmp9k+FgwZk1LqItHdX9
+          K+f/1NFtVSfoknCONXnIX7vE08L/6+vAYgRQi38tYH9bIQDJx/uNFxplqDT75Pqq
+          geiA3Sck3pLx8FK6i2AErxrf7bgLAINOjQcEII2I34YgiyXW77n41an2NZlrtHWU
+          r4CWc6Z1I0LmObrNRYYkCFXfJPjJ7S6jLjOWABWOoYPYe7t50nrVKwMG0ITucEAi
+          Ow==
+          -----END CERTIFICATE-----
+          CERT
+          mkdir -p sealed
+          tar -czf "$RUNNER_TEMP/map-source.tgz" -C app native/android/SolinNativeMapPilotActivity.java native/android/SolinMapSearch.java native/android/SolinDraftSegments.java scripts/native-map-style.js scripts/native-map-single.js scripts/native-map-import.js
+          openssl cms -encrypt -binary -aes-256-cbc -in "$RUNNER_TEMP/map-source.tgz" -outform DER -out sealed/map-source.cms "$RUNNER_TEMP/session.crt"
+          rm -f "$RUNNER_TEMP/map-source.tgz"
+      - uses: actions/upload-artifact@v4
+        with: {name: V101-encrypted-map-source, path: sealed/map-source.cms, retention-days: 1, if-no-files-found: error}
