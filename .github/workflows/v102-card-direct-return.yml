@@ -1,8 +1,8 @@
-name: V102 direct card return
+name: V102 map performance and direct card return
 on:
   push:
     branches: [maintenance/v102-card-direct-return]
-    paths: ['.github/workflows/v102-card-direct-return.yml','transfer-v102/card-direct.cms.b64']
+    paths: ['.github/workflows/v102-card-direct-return.yml','transfer-v102/map-performance.cms.b64']
 permissions: {contents: read}
 concurrency:
   group: solin-automatic-release
@@ -62,20 +62,31 @@ jobs:
           tar -xzf "$RUNNER_TEMP/feedback.tar.gz" -C app \
             native/android/SolinNativeMapPilotActivity.java native/android/SolinDraftSegments.java native/android/SolinMapSearch.java \
             scripts/native-map-style.js scripts/native-map-single.js scripts/native-map-import.js
-          base64 -d transfer/transfer-v102/card-direct.cms.b64 > "$RUNNER_TEMP/card-direct.cms"
-          openssl cms -decrypt -binary -inform DER -in "$RUNNER_TEMP/card-direct.cms" -recip transfer/transfer-v77/public.crt -inkey "$PRIVATE" -out "$RUNNER_TEMP/card-direct.cjs.gz"
-          gzip -dc "$RUNNER_TEMP/card-direct.cjs.gz" > "$RUNNER_TEMP/card-direct.cjs"
-          rm -f "$RUNNER_TEMP/card-direct.cjs.gz"
+          base64 -d transfer/transfer-v102/map-performance.cms.b64 > "$RUNNER_TEMP/map-performance.cms"
+          printf '%s  %s\n' e85b95590bcbdc0d31f6656785e998e07561387455fbdae629676994518177bb "$RUNNER_TEMP/map-performance.cms" | sha256sum -c -
+          openssl cms -decrypt -binary -inform DER -in "$RUNNER_TEMP/map-performance.cms" -recip transfer/transfer-v77/public.crt -inkey "$PRIVATE" -out "$RUNNER_TEMP/map-performance.txz"
+          mkdir -p "$RUNNER_TEMP/v102-patch"
+          tar -xJf "$RUNNER_TEMP/map-performance.txz" -C "$RUNNER_TEMP/v102-patch"
+          rm -f "$RUNNER_TEMP/map-performance.txz"
           curl -fsSL --retry 3 "https://github.com/$GITHUB_REPOSITORY/releases/download/$BASE_TAG/SOLIN-Field-update.apk" -o "$RUNNER_TEMP/base.apk"
           printf '%s  %s\n' "$BASE_SHA" "$RUNNER_TEMP/base.apk" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/base.apk" 'assets/public/*' -d "$RUNNER_TEMP/baseline"
           test ! -e app/www
           cp -a "$RUNNER_TEMP/baseline/assets/public" app/www
-      - name: Check source compatibility and apply direct card result
+      - name: Apply verified map patch and run regression tests
+        working-directory: app
         run: |
           set -euo pipefail
-          node "$RUNNER_TEMP/card-direct.cjs" app
-          rm -f "$RUNNER_TEMP/card-direct.cjs"
+          P="$RUNNER_TEMP/v102-patch"
+          sha256sum -c "$P/before.sha256"
+          patch --batch --fuzz=0 -p1 < "$P/map-v102.patch"
+          sha256sum -c "$P/after.sha256"
+          node "$P/style-v102.cjs" scripts/native-map-style.js
+          curl -fsSL --retry 3 https://maven-central.storage-download.googleapis.com/maven2/org/json/json/20240303/json-20240303.jar -o "$P/json.jar"
+          mkdir -p "$P/classes"
+          javac -encoding UTF-8 -cp "$P/json.jar" -d "$P/classes" native/android/SolinMapSearch.java "$P/SolinMapSearchTest.java"
+          java -cp "$P/json.jar:$P/classes" kz.solin.field.SolinMapSearchTest
+          rm -rf "$P"
       - name: Build native preview without changing application identity or database assets
         working-directory: app
         run: |
@@ -164,10 +175,10 @@ jobs:
           expected_fonts={'solin-map-fonts/'+n+'.ttf' for n in ('lesanimals2','lesnomer','lesnomerxxx','lesnomv','lesobxod','lesobxod2','lesproekt2')}
           assert a.keys()==b.keys()
           assert expected_fonts <= set(b)
-          assert {k for k in a if a[k]!=b[k]}=={'solin-native-single.js'}
+          assert {k for k in a if a[k]!=b[k]}=={'solin-native-single.js','solin-native-style.js'}
           assert 'vendor/leaflet.js' not in b
           assert a['solin-updates.js']==b['solin-updates.js']
-          print('V102 forestry data, map style and updater match signed V101')
+          print('V102 forestry data and updater match signed V101; only two map assets changed')
           PY
       - name: Sign with the installed app certificate
         env:
@@ -207,7 +218,7 @@ jobs:
           [[ "$GITHUB_REPOSITORY" == amantaev0990-code/solin-field ]]
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)" == "$BASE_TAG" ]]
           (cd release && sha256sum -c SHA256SUMS.txt)
-          gh release create "$TAG" release/SOLIN-Field-update.apk release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title 'SOLI-N Field V102 — прямой переход к карточке' --notes 'Устранено ожидание промежуточного ответа при переходе от карты к карточке выдела. Сохраняется проверка адреса по действующей базе. Остальные функции и данные сохранены; исправление поворота знаков и ускорение поиска не входят в этот выпуск.'
+          gh release create "$TAG" release/SOLIN-Field-update.apk release/SHA256SUMS.txt --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest --title 'SOLI-N Field V102 — карта, поиск и карточки' --notes 'Оптимизирован поворот карты и масштабная линейка, поиск вынесен в отдельный поток с предварительным индексом, номера и площади сохраняются на малых масштабах. Прямой переход к карточке выдела с проверкой адреса по действующей базе. Остальные функции и данные сохранены.'
           gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" | jq '{tag_name,draft,prerelease,assets:[.assets[]|select(.name=="SOLIN-Field-update.apk")|{name,size,digest,browser_download_url}]}' > release/latest.json
           [[ "$(jq -r '.assets[0].digest' release/latest.json)" == "sha256:$(cut -d' ' -f1 release/SHA256SUMS.txt)" ]]
           sha="$(gh api "repos/$GITHUB_REPOSITORY/contents/latest.json?ref=updater-channel" --jq .sha)"
